@@ -523,8 +523,84 @@ class CoverPipelineTests(unittest.TestCase):
                     APP.processEvents()
 
 
+class BackgroundWindowTests(unittest.TestCase):
+    def setUp(self):
+        from qt.core import QWidget
+        self.main = QWidget()
+        self.main.current_db = Mock()
+        self.plugin = types.SimpleNamespace(gui=self.main, version=(0, 3, 6))
+        self.probe = patch.object(DownloadDialog, "start_probe")
+        self.probe.start()
+        self.addCleanup(self.probe.stop)
+
+    def tearDown(self):
+        d = getattr(self.plugin, "_download_dialog", None)
+        if d is not None:
+            d._downloading = False
+            d._prepare_busy = False
+            d._probe = None
+            for slot in d._cover_slots:
+                slot["busy"] = False
+            d.reject()
+        self.main.close()
+        APP.processEvents()
+
+    def show_download(self):
+        from calibre_plugins.jmcomic2calibre.ui import InterfacePlugin
+        InterfacePlugin.show_dialog(self.plugin)
+        return self.plugin._download_dialog
+
+    def test_nonmodal_window_minimizes_and_reopens_same_queue(self):
+        d = self.show_download()
+        self.assertIsNone(d.parent())
+        self.assertEqual(Qt.WindowModality.NonModal, d.windowModality())
+        self.assertTrue(d.windowFlags() & Qt.WindowType.WindowMinimizeButtonHint)
+        d.input_edit.setPlainText("123")
+        d._python_cmd = ["python"]
+        with patch.object(d, "_start_prepare"):
+            d.on_download_clicked()
+        d.showMinimized()
+        APP.processEvents()
+        self.assertTrue(d.isMinimized())
+        self.assertIs(d, self.show_download())
+        self.assertFalse(d.isMinimized())
+        self.assertEqual(["123"], [t["id"] for t in d._tasks])
+        original_db = self.main.current_db
+        self.main.current_db = Mock()
+        self.assertIs(original_db, d._tasks[0]["db"])
+        self.assertIsNone(APP.activeModalWidget())
+        chapter = ChapterDialog(d, metadata(4))
+        self.assertEqual(Qt.WindowModality.WindowModal, chapter.windowModality())
+        self.assertIs(d, chapter.parent())
+
+    def test_closed_window_can_open_fresh_session(self):
+        d = self.show_download()
+        d.reject()
+        fresh = self.show_download()
+        self.assertIsNot(d, fresh)
+        self.assertFalse(fresh._closing)
+
+    def test_main_close_waits_for_background_worker_then_closes(self):
+        import time
+        d = self.show_download()
+        self.main.show()
+        d._worker = Mock()
+        d._downloading = True
+        self.main.close()
+        self.assertTrue(d._shutdown_requested)
+        self.assertTrue(self.main.isVisible())
+        d._worker.cancel.assert_called_once()
+        d._downloading = False
+        deadline = time.monotonic() + 1
+        while self.main.isVisible() and time.monotonic() < deadline:
+            APP.processEvents()
+            time.sleep(0.01)
+        self.assertFalse(self.main.isVisible())
+        self.assertFalse(d.isVisible())
+
+
 suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(cls)
-                           for cls in (GuiTests, WorkerTests, PipelineTests, IngestTests, CoverPipelineTests))
+                           for cls in (GuiTests, WorkerTests, PipelineTests, IngestTests, CoverPipelineTests, BackgroundWindowTests))
 result = unittest.TextTestRunner(verbosity=2).run(suite)
 if not result.wasSuccessful():
     raise SystemExit(1)

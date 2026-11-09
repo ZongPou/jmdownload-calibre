@@ -47,8 +47,16 @@ class InterfacePlugin(InterfaceAction):
     def show_dialog(self):
         from calibre_plugins.jmcomic2calibre.dialogs import DownloadDialog
 
-        dialog = DownloadDialog(self.gui, self)
-        dialog.exec()
+        dialog = getattr(self, "_download_dialog", None)
+        if dialog is None or (dialog._closing and not dialog.has_background_work()):
+            if dialog is not None:
+                dialog.deleteLater()
+            dialog = self._download_dialog = DownloadDialog(self.gui, self)
+        if dialog._closing:
+            return
+        dialog.showNormal()
+        dialog.raise_()
+        dialog.activateWindow()
 
     # ---- 下拉菜单入口 ----
 

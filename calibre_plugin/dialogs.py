@@ -24,6 +24,7 @@ from qt.core import (
     QVBoxLayout,
     pyqtSignal,
     QThread,
+    QEvent,
     QListWidget, QListWidgetItem, QLineEdit, QMessageBox, Qt, QSize, QPixmap, QAbstractItemView,
     QWidget, QSizePolicy,
 )
@@ -88,6 +89,7 @@ class TaskRow(QWidget):
 class ChapterDialog(QDialog):
     def __init__(self, parent, meta, selected=None):
         super().__init__(parent)
+        self.setWindowModality(Qt.WindowModality.WindowModal)
         self.setWindowTitle("选择下载章节")
         self.resize(500, 540)
         self.chapters = meta["chapters"]
@@ -171,7 +173,8 @@ class ProbeThread(QThread):
 class DownloadDialog(QDialog):
 
     def __init__(self, parent, plugin):
-        QDialog.__init__(self, parent)
+        # 独立顶层窗口：章节选择只锁住本窗口，不锁住 Calibre 主窗口。
+        QDialog.__init__(self, None)
         self.plugin = plugin
         self.gui = plugin.gui  # calibre 主窗口引用（书库刷新用）
         self._probe = None
@@ -188,6 +191,13 @@ class DownloadDialog(QDialog):
         self._selection_open = False
         self._closing = False
         self._active_task = None
+        self._shutdown_requested = False
+        self._shutdown_parent = parent
+        self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.WindowMinimizeButtonHint
+                            | Qt.WindowType.WindowMaximizeButtonHint | Qt.WindowType.WindowCloseButtonHint)
+        self.setWindowModality(Qt.WindowModality.NonModal)
+        if parent is not None:
+            parent.installEventFilter(self)
         # 两个封面槽独立于章节预读。finished 后保留引用，到槽位下次启动时覆盖。
         self._cover_slots = [{"worker": None, "busy": False}, {"worker": None, "busy": False}]
 
@@ -327,7 +337,8 @@ class DownloadDialog(QDialog):
             item = QListWidgetItem()
             item.setSizeHint(QSize(560, 82))
             self.queue_list.addItem(item)
-            task = {"id": album_id, "state": "待读取章节", "item": item}
+            task = {"id": album_id, "state": "待读取章节", "item": item,
+                    "db": self.gui.current_db}
             self._tasks.append(task)
             self._render_task(task)
         self.input_edit.clear()
@@ -532,7 +543,7 @@ class DownloadDialog(QDialog):
         # 生命周期：finished → on_worker_finished（UI 复位）+ deleteLater
         #（Qt 事件循环安全删除）；Python 引用保留到下次下载覆盖。
         self._worker = DownloadWorker(
-            ids, self._python_cmd, self.gui.current_db, selection=task
+            ids, self._python_cmd, task.get("db", self.gui.current_db), selection=task
         )
         self._worker.message_received.connect(self.on_worker_event)
         self._worker.finished.connect(self.on_worker_finished)
@@ -690,7 +701,7 @@ class DownloadDialog(QDialog):
         summary = "；".join(parts) or "无任务"
         self.status_label.setText(summary)
         self._log("全部结束：%s" % summary)
-        if ok:
+        if ok and (task is None or task.get("db", self.gui.current_db) is self.gui.current_db):
             # legacy add_books 会同步 GUI 数据缓存，但视图仍需手动触发重载；
             # 各步骤独立容错，避免单点异常中断整条刷新链
             gui = self.gui
@@ -719,6 +730,20 @@ class DownloadDialog(QDialog):
 
     # ---- 生命周期 ----
 
+    def has_background_work(self):
+        return (self._downloading or self._prepare_busy or self._probe is not None
+                or any(slot["busy"] for slot in self._cover_slots))
+
+    def eventFilter(self, watched, event):
+        if watched is self._shutdown_parent and event.type() == QEvent.Type.Close:
+            if self.has_background_work():
+                self._shutdown_requested = True
+                event.ignore()
+                self.reject()
+                return True
+            self.reject()
+        return super().eventFilter(watched, event)
+
     def closeEvent(self, event):
         event.ignore()
         self.reject()
@@ -736,8 +761,12 @@ class DownloadDialog(QDialog):
                 if slot["busy"]:
                     slot["worker"].cancel()
         # 不销毁仍在运行的 QThread；finished 信号在事件循环中处理后再关窗。
-        if (self._downloading or self._prepare_busy or self._probe is not None
-                or any(slot["busy"] for slot in self._cover_slots)):
+        if self.has_background_work():
             QTimer.singleShot(100, self.reject)
             return
+        if self._shutdown_parent is not None:
+            self._shutdown_parent.removeEventFilter(self)
         super().reject()
+        if self._shutdown_requested:
+            self._shutdown_requested = False
+            QTimer.singleShot(0, self._shutdown_parent.close)
