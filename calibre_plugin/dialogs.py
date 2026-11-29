@@ -647,7 +647,7 @@ class DownloadDialog(QDialog):
         elif kind == "ingesting":
             self._album_start_text = "正在打包入库《%s》…" % ev.get("title", "")
             self.status_label.setText(self._album_start_text)
-            self._log("开始打包 CBZ 并入库…")
+            self._log("开始打包入库：《%s》" % ev.get("title", ""))
         elif kind == "ingested":
             self.status_label.setText(
                 "已入库：《%s》→ 书号 %s（metadata.opf 已同步生成）"
@@ -659,12 +659,12 @@ class DownloadDialog(QDialog):
             )
         elif kind == "skipped":
             self.status_label.setText(
-                "已在书库，跳过：%s（书号 %s）"
-                % (ev.get("album_id"), ev.get("book_id"))
+                "已在书库，跳过：《%s》（书号 %s）"
+                % (ev.get("title") or ev.get("album_id"), ev.get("book_id"))
             )
             self._log(
-                "判重命中，跳过：%s（书号 %s）"
-                % (ev.get("album_id"), ev.get("book_id"))
+                "判重命中，跳过：《%s》（书号 %s）"
+                % (ev.get("title") or ev.get("album_id"), ev.get("book_id"))
             )
         elif kind == "error":
             message = ev.get("message", "")
@@ -678,6 +678,7 @@ class DownloadDialog(QDialog):
 
     def report_all_done(self, ev):
         ok = ev.get("ok") or []
+        books_added = ev.get("books_added") or len(ok)
         skipped = ev.get("skipped") or []
         failed = ev.get("failed") or {}
         self.progress_bar.setVisible(False)
@@ -689,19 +690,22 @@ class DownloadDialog(QDialog):
             task["error"] = error
             self._render_task(task)
         parts = []
-        if ok:
-            parts.append("入库 %d 本：%s" % (len(ok), "、".join(ok)))
+        if books_added:
+            added_summary = "入库 %d 本" % books_added
+            if ok:
+                added_summary += "：" + "、".join(ok)
+            parts.append(added_summary)
         if skipped:
             parts.append("跳过（已在书库）：%s" % "、".join(skipped))
         if failed:
             detail = "；".join(
                 "%s: %s" % (k, v) for k, v in sorted(failed.items())
             )
-            parts.append("失败 %d 本：%s" % (len(failed), detail))
+            parts.append("失败 %d 个任务：%s" % (len(failed), detail))
         summary = "；".join(parts) or "无任务"
         self.status_label.setText(summary)
         self._log("全部结束：%s" % summary)
-        if ok and (task is None or task.get("db", self.gui.current_db) is self.gui.current_db):
+        if books_added and (task is None or task.get("db", self.gui.current_db) is self.gui.current_db):
             # legacy add_books 会同步 GUI 数据缓存，但视图仍需手动触发重载；
             # 各步骤独立容错，避免单点异常中断整条刷新链
             gui = self.gui
@@ -712,7 +716,7 @@ class DownloadDialog(QDialog):
                 except Exception:
                     pass
 
-            _step(lambda: gui.library_view.model().books_added(len(ok)))
+            _step(lambda: gui.library_view.model().books_added(books_added))
             _step(lambda: gui.refresh_cover_browser())
             _step(lambda: gui.tags_view.recount())
         self.update_preview()

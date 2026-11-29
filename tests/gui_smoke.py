@@ -9,6 +9,8 @@ import sys
 import types
 import unittest
 import tempfile
+import json
+import zipfile
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -102,11 +104,14 @@ class GuiTests(unittest.TestCase):
         self.dialog.on_download_clicked()
         self.assertEqual([], self.dialog._tasks)
 
-    def test_config_threshold_saved_in_memory(self):
+    def test_chapter_settings_saved_in_memory(self):
         widget = ConfigWidget()
+        self.assertEqual(20, widget.chapters_per_volume.value())
         widget.auto_download_chapters.setValue(10)
+        widget.chapters_per_volume.setValue(7)
         widget.save_settings()
         self.assertEqual(10, config.prefs["auto_download_chapters"])
+        self.assertEqual(7, config.prefs["chapters_per_volume"])
 
     def test_zero_threshold_always_selects(self):
         config.prefs["auto_download_chapters"] = 0
@@ -426,6 +431,72 @@ class PipelineTests(unittest.TestCase):
 
 
 class IngestTests(unittest.TestCase):
+    def test_default_volumes_package_only_their_chapters_and_retry_skips_existing_volume(self):
+        chapters = [{"id": str(1000 - number), "number": number} for number in range(1, 46)]
+        meta = {"event": "meta", "title": "示例", "chapters": chapters}
+        selection = {"selected": [chapter["id"] for chapter in chapters]}
+        db = Mock()
+        entries = {}
+        db.new_api.search.side_effect = lambda query: set(entries)
+        db.new_api.get_metadata.side_effect = entries.__getitem__
+        archives = []
+        failed_once = False
+
+        def add_book(paths, formats, metadata, return_ids):
+            nonlocal failed_once
+            book = metadata[0]
+            if book.title == "示例 第21-40话" and not failed_once:
+                failed_once = True
+                return []
+            path = Path(paths[0])
+            with zipfile.ZipFile(path) as archive:
+                self.assertIn(f"<Title>{book.title}</Title>", archive.read("ComicInfo.xml").decode())
+                numbers = [int(name.split("_")[0]) for name in archive.namelist()[1:]]
+            self.assertEqual(book.title + ".cbz", path.name)
+            archives.append((book.title, numbers))
+            book_id = len(entries) + 1
+            entries[book_id] = book
+            return [book_id]
+
+        db.add_books.side_effect = add_book
+        with tempfile.TemporaryDirectory() as folder, patch.dict(config.prefs, DEFAULTS):
+            config.prefs["keep_workdir"] = True
+            for chapter in reversed(chapters):
+                (Path(folder) / f"{chapter['number']:05d}_00001.jpg").write_bytes(b"image")
+
+            def run_worker():
+                worker = DownloadWorker(["123"], ["python"], db, selection=selection)
+                worker._work_dir = Mock(return_value=folder)
+                proc = Mock(returncode=0, stdout=[
+                    json.dumps(meta), json.dumps({"event": "downloaded", "dir": folder, "images": 45}),
+                ])
+                with patch("calibre_plugins.jmcomic2calibre.worker.subprocess.Popen", return_value=proc):
+                    result = worker._run_one("123", "bridge.py")
+                return result, worker
+
+            result, worker = run_worker()
+            self.assertFalse(result)
+            self.assertEqual(1, worker.books_added)
+            self.assertIn("第21-40话", worker.failed["123"])
+            result, worker = run_worker()
+            self.assertTrue(result)
+            self.assertEqual(2, worker.books_added)
+            self.assertEqual(["123"], worker.ok_ids)
+
+            sparse = [chapters[index]["id"] for index in (0, 2, 8)]
+            volumes = worker._volume_inputs("123", folder, meta, sparse, 2)
+            self.assertEqual(["示例 第1、3话", "示例 第9话"], [entry["title"] for entry, _ in volumes])
+            self.assertEqual([(meta, None)], worker._volume_inputs("123", folder, meta, sparse, 0))
+
+        self.assertEqual([
+            ("示例 第1-20话", list(range(1, 21))),
+            ("示例 第21-40话", list(range(21, 41))),
+            ("示例 第41-45话", list(range(41, 46))),
+        ], archives)
+        identifiers = [book.get_identifiers() for book in entries.values()]
+        self.assertEqual({"123"}, {entry["jmcomic"] for entry in identifiers})
+        self.assertEqual(3, len({entry["jmchapters"] for entry in identifiers}))
+
     def test_partial_selection_does_not_block_other_selection_or_full_album(self):
         from calibre_plugins.jmcomic2calibre.ingest import create_book
         from calibre.ebooks.metadata.book.base import Metadata
@@ -442,7 +513,6 @@ class IngestTests(unittest.TestCase):
             cbz = Path(db.add_books.call_args.args[0][0])
             self.assertEqual("鬼畜英雄 第1-10话.cbz", cbz.name)
             self.assertEqual("鬼畜英雄 第1-10话", db.add_books.call_args.args[2][0].title)
-            import zipfile
             with zipfile.ZipFile(cbz) as archive:
                 self.assertIn("<Title>鬼畜英雄 第1-10话</Title>", archive.read("ComicInfo.xml").decode("utf-8"))
             identifiers = db.add_books.call_args.args[2][0].get_identifiers()

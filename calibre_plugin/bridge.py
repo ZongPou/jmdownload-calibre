@@ -229,6 +229,7 @@ def fetch_meta_and_download(
                             for p in re.split(r"(\d+)", os.path.basename(path).lower())])
                 if not images:
                     raise RuntimeError("章节 %s 没有下载到图片" % chapter["number"])
+                # 文件名前缀也是 worker 分卷时使用的章节序号。
                 for page, path in enumerate(images, 1):
                     os.replace(path, os.path.join(out_dir, "%05d_%05d%s" % (
                         chapter["number"], page, os.path.splitext(path)[1])))

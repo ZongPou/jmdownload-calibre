@@ -16,8 +16,9 @@ import base64
 
 from qt.core import QThread, pyqtSignal
 
-from calibre_plugins.jmcomic2calibre.common import parse_event_line
+from calibre_plugins.jmcomic2calibre.common import download_title, parse_event_line, selection_key
 from calibre_plugins.jmcomic2calibre.config import prefs
+from calibre_plugins.jmcomic2calibre.packaging import collect_images
 
 _CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
@@ -44,6 +45,7 @@ class DownloadWorker(QThread):
         self.ok_ids: list[str] = []
         self.skipped_ids: list[str] = []
         self.failed: dict[str, str] = {}
+        self.books_added = 0
         self.selection = selection or {}
 
     # ---- 对外：取消 ----
@@ -75,10 +77,45 @@ class DownloadWorker(QThread):
         os.makedirs(base, exist_ok=True)
         return tempfile.mkdtemp(prefix=album_id + "_", dir=base)
 
+    def _volume_inputs(self, album_id, folder, meta, selected, per_volume):
+        ingest_meta = self.selection.get("ingest_meta", {})
+        if not per_volume or len(selected) <= per_volume:
+            return [({**meta, **ingest_meta}, None)]
+
+        chapters = meta["chapters"]
+        selected_ids = set(selected)
+        chosen = [chapter for chapter in chapters if chapter["id"] in selected_ids]
+        if len(chosen) != len(selected_ids):
+            raise ValueError("分卷时找不到已选章节")
+
+        images_by_chapter = {f"{chapter['number']:05d}": [] for chapter in chosen}
+        for path in collect_images(folder):
+            prefix, separator, _ = os.path.basename(path).partition("_")
+            if separator and prefix in images_by_chapter:
+                images_by_chapter[prefix].append(path)
+        for chapter in chosen:
+            if not images_by_chapter[f"{chapter['number']:05d}"]:
+                raise ValueError(f"第 {chapter['number']} 集没有可打包的图片")
+
+        volumes = []
+        for start in range(0, len(chosen), per_volume):
+            volume = chosen[start:start + per_volume]
+            ids = [chapter["id"] for chapter in volume]
+            numbers = [chapter["number"] for chapter in volume]
+            volume_meta = {
+                **meta,
+                "title": download_title(str(meta.get("title") or album_id), numbers, album_id),
+                "selection_key": selection_key(album_id, chapters, ids),
+            }
+            images = [path for number in numbers for path in images_by_chapter[f"{number:05d}"]]
+            volumes.append((volume_meta, images))
+        return volumes
+
     def _run_one(self, album_id: str, bridge_path: str) -> bool:
         out_dir = self._work_dir(album_id)
         self._current_out_dir = out_dir
         keep = bool(prefs["keep_workdir"])
+        per_volume = max(0, int(prefs["chapters_per_volume"]))
         cmd = list(self.python_cmd) + [
             bridge_path,
             "--album-id",
@@ -87,8 +124,9 @@ class DownloadWorker(QThread):
             out_dir,
         ]
         proxy = prefs["proxy"]
-        if self.selection.get("selected"):
-            cmd += ["--chapters", ",".join(self.selection["selected"])]
+        selected = self.selection.get("selected") or []
+        if selected:
+            cmd += ["--chapters", ",".join(selected)]
         snapshot = self.selection.get("meta", {}).get("album_snapshot")
         if snapshot:
             cache_path = os.path.join(out_dir, "album.json")
@@ -116,7 +154,6 @@ class DownloadWorker(QThread):
             return False
 
         downloaded_dir = None
-        images = -1
         error_message = None
         log_tail: list[str] = []  # 失败诊断：保留 jmcomic 输出最后几行
         proc = self._proc
@@ -129,7 +166,7 @@ class DownloadWorker(QThread):
                     k: v for k, v in ev.items() if k not in ("event", "album_id")
                 }
             elif ev["event"] == "downloaded":
-                downloaded_dir, images = ev.get("dir"), ev.get("images", -1)
+                downloaded_dir = ev.get("dir")
             elif ev["event"] == "error":
                 error_message = ev.get("message", "未知错误")
             elif ev["event"] == "log":
@@ -166,27 +203,30 @@ class DownloadWorker(QThread):
             return False
 
         # ---- 阶段 3：打包入库 ----
-        meta = self._meta.get(album_id, {})
-        meta.update(self.selection.get("ingest_meta", {}))
-        self.message_received.emit(
-            {
-                "event": "ingesting",
-                "album_id": album_id,
-                "title": str(meta.get("title") or album_id),
-            }
-        )
+        folder = downloaded_dir or out_dir
+        initial_count = self.books_added
         try:
             from calibre_plugins.jmcomic2calibre.ingest import create_book
 
-            outcome = create_book(
-                album_id,
-                downloaded_dir or out_dir,
-                meta,
-                self.db,
-                prefs["web_domain"],
+            volumes = self._volume_inputs(
+                album_id, folder, self._meta.get(album_id, {}), selected, per_volume
             )
-            if outcome["status"] == "failed":
-                raise RuntimeError(outcome.get("message") or "入库失败")
+            if len(volumes) > 1:
+                self.message_received.emit({
+                    "event": "log", "message": f"已选 {len(selected)} 集，分为 {len(volumes)} 卷打包",
+                })
+            for meta, images in volumes:
+                if self._cancelled:
+                    self.failed[album_id] = "已取消"
+                    return False
+                title = str(meta.get("title") or album_id)
+                self.message_received.emit({"event": "ingesting", "album_id": album_id, "title": title})
+                outcome = create_book(album_id, folder, meta, self.db, prefs["web_domain"], images=images)
+                status = outcome["status"]
+                if status == "failed":
+                    raise RuntimeError(f"《{title}》：{outcome.get('message') or '入库失败'}")
+                self.books_added += int(status == "ingested")
+                self.message_received.emit({"event": status, "album_id": album_id, **outcome})
         except Exception as exc:
             self.message_received.emit({
                 "event": "log",
@@ -195,15 +235,8 @@ class DownloadWorker(QThread):
             self.failed[album_id] = f"入库失败: {exc}"
             return False
 
-        if outcome["status"] == "skipped":
-            self.skipped_ids.append(album_id)
-            self.message_received.emit({"event": "skipped", "album_id": album_id, **outcome})
-            if not keep and os.path.isdir(out_dir):
-                shutil.rmtree(out_dir, ignore_errors=True)
-            return True
-
-        self.ok_ids.append(album_id)
-        self.message_received.emit({"event": "ingested", "album_id": album_id, **outcome})
+        completed = self.ok_ids if self.books_added > initial_count else self.skipped_ids
+        completed.append(album_id)
         if not keep and os.path.isdir(out_dir):
             shutil.rmtree(out_dir, ignore_errors=True)
         return True
@@ -239,6 +272,7 @@ class DownloadWorker(QThread):
             {
                 "event": "all_done",
                 "ok": self.ok_ids,
+                "books_added": self.books_added,
                 "skipped": self.skipped_ids,
                 "failed": dict(self.failed),
             }

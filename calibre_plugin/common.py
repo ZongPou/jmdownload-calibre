@@ -24,6 +24,7 @@ DEFAULTS = {
     "work_dir": "",           # 下载临时目录；留空 = 系统临时目录
     "download_timeout": 1800, # 单本下载超时（秒）
     "auto_download_chapters": 3,
+    "chapters_per_volume": 20,
 }
 
 

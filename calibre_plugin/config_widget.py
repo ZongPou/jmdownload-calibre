@@ -33,7 +33,6 @@ class ConfigWidget(QWidget):
             QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow
         )
 
-        # Python 解释器
         self.auto_download_chapters = QSpinBox()
         self.auto_download_chapters.setRange(0, 9999)
         self.auto_download_chapters.setValue(int(prefs["auto_download_chapters"]))
@@ -42,6 +41,13 @@ class ConfigWidget(QWidget):
         threshold_hint = QLabel("总集数不超过此值时自动下载全部；超过时选择章节。0 表示始终选择。")
         threshold_hint.setWordWrap(True)
         form.addRow("", threshold_hint)
+
+        self.chapters_per_volume = QSpinBox()
+        self.chapters_per_volume.setRange(0, 9999)
+        self.chapters_per_volume.setValue(int(prefs["chapters_per_volume"]))
+        self.chapters_per_volume.setSuffix(" 集")
+        self.chapters_per_volume.setSpecialValueText("不分卷")
+        form.addRow("每卷集数", self.chapters_per_volume)
 
         # Python 解释器
         python_row = QHBoxLayout()
@@ -135,6 +141,7 @@ class ConfigWidget(QWidget):
 
     def save_settings(self):
         prefs["auto_download_chapters"] = self.auto_download_chapters.value()
+        prefs["chapters_per_volume"] = self.chapters_per_volume.value()
         prefs["python_path"] = self.python_path.text().strip()
         prefs["web_domain"] = (
             self.web_domain.text().strip() or DEFAULTS["web_domain"]

@@ -50,6 +50,8 @@ def create_book(
     meta: dict,
     db,
     web_domain: str | None = None,
+    *,
+    images: list[str] | None = None,
 ) -> dict:
     """下载目录 → CBZ（含 ComicInfo.xml）→ 入库。
 
@@ -57,6 +59,7 @@ def create_book(
     :param db: gui.current_db（legacy LibraryDatabase）。入库必须走 legacy 层：
                new_api.add_books 直写不会同步 GUI 的数据缓存，导致要重启才能
                看到新书；legacy add_books 与"添加书籍"动作同路径，视图即时刷新。
+    :param images: 分卷时传入本卷有序的图片路径；默认收集整个目录。
     :returns: {'status': 'ingested'|'skipped'|'failed', 'book_id': int|None,
                'title': str, 'message': str}
     """
@@ -83,7 +86,8 @@ def create_book(
         }
 
     # 2. 图片 → ComicInfo.xml → CBZ
-    images = collect_images(out_dir)
+    if images is None:
+        images = collect_images(out_dir)
     if not images:
         result["message"] = "下载目录里没有图片"
         return result
