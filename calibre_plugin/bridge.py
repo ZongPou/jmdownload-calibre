@@ -197,6 +197,7 @@ def fetch_meta_and_download(
             selected_count = len(selected)
             chapters_ready = 0
             downloader = jmcomic.JmDownloader(option)
+            html_client = None
             for chapter in chapters:
                 if chapter["id"] not in selected:
                     continue
@@ -206,18 +207,35 @@ def fetch_meta_and_download(
                 emit({"event": "log", "message": "读取第 %d 集详情（%d/%d）" % (
                     chapter["number"], chapters_ready + 1, selected_count)})
                 photo = client.get_photo_detail(chapter["id"], fetch_album=False)
+                chapter_client = client
+                empty_detail = "第 %d 集（JM %s）的章节详情未返回图片清单" % (
+                    chapter["number"], chapter["id"])
+                if not len(photo) and isinstance(client, jmcomic.JmApiClient):
+                    emit({"event": "log", "message": empty_detail + "，尝试从网页读取"})
+                    try:
+                        if html_client is None:
+                            html_client = option.new_jm_client(impl="html")
+                        photo = html_client.get_photo_detail(chapter["id"], fetch_album=False)
+                    except Exception as exc:
+                        raise RuntimeError(empty_detail + "，网页读取失败：" + str(exc)) from exc
+                    chapter_client = html_client
+                    empty_detail += "，网页详情也没有图片"
+                page_count = len(photo)
+                if not page_count:
+                    raise RuntimeError(empty_detail)
                 photo.from_album = album
-                known_pages += len(photo)
+                known_pages += page_count
                 chapters_ready += 1
                 if chapters_ready == selected_count:
                     total_images = known_pages
                 emit({"event": "pages_known", "known_pages": known_pages,
                       "chapters_ready": chapters_ready, "chapters_total": selected_count,
                       "total": total_images})
+                downloader.client = chapter_client
                 downloader.begin_manifest(photo)
                 try:
                     emit({"event": "log", "message": "开始下载第 %d 集，共 %d 页" % (
-                        chapter["number"], len(photo))})
+                        chapter["number"], page_count)})
                     downloader.download_by_photo_detail(photo)
                     downloader.raise_if_has_exception()
                 finally:
