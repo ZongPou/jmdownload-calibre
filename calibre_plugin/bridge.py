@@ -27,7 +27,6 @@ import sys
 import threading
 import traceback
 import re
-from urllib.parse import urlsplit
 
 
 def _isolate_script_dir() -> None:
@@ -69,7 +68,6 @@ def parse_args(argv=None):
     parser.add_argument("--album-id", required=True, help="漫画 ID")
     parser.add_argument("--out-dir", required=True, help="图片输出目录")
     parser.add_argument("--proxy", default="", help="代理地址（可选）")
-    parser.add_argument("--web-domain", default="", help="章节网页补查使用的域名")
     parser.add_argument("--chapters", default="", help="选中的章节 ID，以逗号分隔")
     parser.add_argument("--cover-path", default="", help="预览封面的独立存储路径")
     parser.add_argument("--album-cache", default="", help="预读漫画详情的 JSON 文件")
@@ -96,7 +94,7 @@ def count_images(out_dir: str) -> int:
 def fetch_meta_and_download(
     album_id: str, out_dir: str, proxy: str, meta_only: bool = False,
     chapter_ids: list[str] | None = None, cover_path: str = "", album_cache: str = "",
-    cover_only: bool = False, web_domain: str = "",
+    cover_only: bool = False,
 ) -> None:
     import jmcomic  # 系统环境里的 jmcomic
 
@@ -199,7 +197,6 @@ def fetch_meta_and_download(
             selected_count = len(selected)
             chapters_ready = 0
             downloader = jmcomic.JmDownloader(option)
-            html_client = None
             for chapter in chapters:
                 if chapter["id"] not in selected:
                     continue
@@ -209,43 +206,18 @@ def fetch_meta_and_download(
                 emit({"event": "log", "message": "读取第 %d 集详情（%d/%d）" % (
                     chapter["number"], chapters_ready + 1, selected_count)})
                 photo = client.get_photo_detail(chapter["id"], fetch_album=False)
-                chapter_client = client
-                empty_detail = "第 %d 集（JM %s）的章节详情未返回图片清单" % (
-                    chapter["number"], chapter["id"])
-                if not len(photo) and isinstance(client, jmcomic.JmApiClient):
-                    emit({"event": "log", "message": empty_detail + "，尝试从网页读取"})
-                    try:
-                        if html_client is None:
-                            domain = web_domain.strip()
-                            if domain:
-                                url = urlsplit(domain if "://" in domain else "//" + domain)
-                                if url.scheme not in ("", "https") or not url.hostname or url.username is not None:
-                                    raise ValueError("请在插件配置中填写 HTTPS 网页域名")
-                                emit({"event": "log", "message": "网页补查域名：" + url.netloc})
-                                html_client = option.new_jm_client(impl="html", domain_list=[url.netloc])
-                            else:
-                                html_client = option.new_jm_client(impl="html")
-                        photo = html_client.get_photo_detail(chapter["id"], fetch_album=False)
-                    except Exception as exc:
-                        raise RuntimeError(empty_detail + "，网页读取失败：" + str(exc)) from exc
-                    chapter_client = html_client
-                    empty_detail += "，网页详情也没有图片"
-                page_count = len(photo)
-                if not page_count:
-                    raise RuntimeError(empty_detail)
                 photo.from_album = album
-                known_pages += page_count
+                known_pages += len(photo)
                 chapters_ready += 1
                 if chapters_ready == selected_count:
                     total_images = known_pages
                 emit({"event": "pages_known", "known_pages": known_pages,
                       "chapters_ready": chapters_ready, "chapters_total": selected_count,
                       "total": total_images})
-                downloader.client = chapter_client
                 downloader.begin_manifest(photo)
                 try:
                     emit({"event": "log", "message": "开始下载第 %d 集，共 %d 页" % (
-                        chapter["number"], page_count)})
+                        chapter["number"], len(photo))})
                     downloader.download_by_photo_detail(photo)
                     downloader.raise_if_has_exception()
                 finally:
@@ -287,7 +259,6 @@ def main(argv=None) -> None:
             args.chapters.split(",") if args.chapters else None, args.cover_path,
             args.album_cache,
             args.cover_only,
-            args.web_domain,
         )
     except Exception as exc:
         emit(

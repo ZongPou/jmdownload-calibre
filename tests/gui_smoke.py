@@ -332,19 +332,15 @@ class WorkerTests(unittest.TestCase):
 
     def test_cancel_removes_partial_folder_without_downloaded_event(self):
         with tempfile.TemporaryDirectory() as tmp:
-            worker = DownloadWorker(["123"], ["python"], Mock(), selection={"selected": ["456"]})
+            worker = DownloadWorker(["123"], ["python"], Mock())
             folder = Path(tmp) / "partial"
             folder.mkdir()
             (folder / "1.jpg").write_bytes(b"partial")
             proc = Mock(stdout=[], returncode=-15)
             proc.wait.side_effect = lambda: setattr(worker, "_cancelled", True)
             worker._work_dir = Mock(return_value=str(folder))
-            with patch.dict(config.prefs, {"web_domain": "https://mirror.invalid"}), patch(
-                "calibre_plugins.jmcomic2calibre.worker.subprocess.Popen", return_value=proc
-            ) as popen:
+            with patch("calibre_plugins.jmcomic2calibre.worker.subprocess.Popen", return_value=proc):
                 self.assertFalse(worker._run_one("123", "bridge.py"))
-            cmd = popen.call_args.args[0]
-            self.assertEqual("https://mirror.invalid", cmd[cmd.index("--web-domain") + 1])
             self.assertFalse(folder.exists())
             self.assertEqual("已取消", worker.failed["123"])
 

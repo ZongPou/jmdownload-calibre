@@ -213,7 +213,7 @@ class TestChapterSelection(unittest.TestCase):
             download=types.SimpleNamespace(threading=types.SimpleNamespace(photo=30, image=30)),
             build_jm_client=lambda: client)
         fake = types.SimpleNamespace(JmOption=types.SimpleNamespace(default=lambda: option),
-                                     JmApiClient=type(client), download_album=Mock())
+                                     download_album=Mock())
         def download_photo(photo):
             photo_id = photo.photo_id
             self.assertEqual(1, option.download.threading.photo)
@@ -228,54 +228,6 @@ class TestChapterSelection(unittest.TestCase):
             raise_if_has_exception=Mock(), begin_manifest=Mock(), finish_manifest=Mock())
         fake.JmDownloader = Mock(return_value=fake.downloader)
         return fake, client
-
-    def test_empty_api_chapter_uses_html_client_for_its_images(self):
-        from calibre_plugin.bridge import fetch_meta_and_download
-
-        fake, client = self._fake_jm()
-        get_api_photo = client.get_photo_detail.side_effect
-        fallback_photo = get_api_photo("900")
-        html_client = types.SimpleNamespace(get_photo_detail=Mock(return_value=fallback_photo))
-        option = fake.JmOption.default()
-        option.new_jm_client = Mock(return_value=html_client)
-        download = fake.downloader.download_by_photo_detail.side_effect
-        image_clients = []
-
-        def save(photo):
-            image_clients.append(fake.downloader.client)
-            download(photo)
-
-        client.get_photo_detail.side_effect = [[], get_api_photo("300")]
-        fake.downloader.download_by_photo_detail.side_effect = save
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(sys.modules, {"jmcomic": fake}), patch("calibre_plugin.bridge.emit") as emit:
-            fetch_meta_and_download("123", tmp, "", chapter_ids=["300", "900"],
-                                    web_domain="https://mirror.invalid/")
-            self.assertEqual(4, len(collect_images(tmp)))
-        option.new_jm_client.assert_called_once_with(impl="html", domain_list=["mirror.invalid"])
-        html_client.get_photo_detail.assert_called_once_with("900", fetch_album=False)
-        self.assertEqual([html_client, client], image_clients)
-        page_events = [c.args[0] for c in emit.call_args_list if c.args[0]["event"] == "pages_known"]
-        self.assertEqual([2, 4], [event["known_pages"] for event in page_events])
-
-    def test_empty_api_chapter_fails_before_download_when_html_cannot_recover(self):
-        from calibre_plugin.bridge import fetch_meta_and_download
-
-        for failure, reason in [(None, "网页详情也没有图片"), (OSError("offline"), "网页读取失败：offline")]:
-            with self.subTest(failure=failure):
-                fake, client = self._fake_jm()
-                client.get_photo_detail.side_effect = None
-                client.get_photo_detail.return_value = []
-                html_client = types.SimpleNamespace(
-                    get_photo_detail=Mock(return_value=[], side_effect=failure))
-                fake.JmOption.default().new_jm_client = Mock(return_value=html_client)
-                with tempfile.TemporaryDirectory() as tmp, patch.dict(sys.modules, {"jmcomic": fake}), patch("calibre_plugin.bridge.emit") as emit:
-                    with self.assertRaisesRegex(RuntimeError, f"第 1 集.*JM 900.*{reason}"):
-                        fetch_meta_and_download("123", tmp, "", chapter_ids=["900", "300"])
-                client.get_photo_detail.assert_called_once_with("900", fetch_album=False)
-                fake.downloader.begin_manifest.assert_not_called()
-                fake.downloader.download_by_photo_detail.assert_not_called()
-                self.assertFalse(any(c.args[0]["event"] in {"pages_known", "downloaded"}
-                                     for c in emit.call_args_list))
 
     def test_selected_only_in_episode_order_unique_page_names_and_progress(self):
         from calibre_plugin.bridge import fetch_meta_and_download
@@ -498,7 +450,7 @@ class TestConfigDefaults(unittest.TestCase):
 
 class TestBuildPlugin(unittest.TestCase):
     def test_read_version(self):
-        self.assertEqual("0.3.8", read_version())
+        self.assertEqual("0.3.6", read_version())
 
     def test_collect_files_excludes_cache(self):
         names = {f.name for f in collect_files()}

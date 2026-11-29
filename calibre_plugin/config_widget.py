@@ -63,10 +63,10 @@ class ConfigWidget(QWidget):
         probe_row.addWidget(self.probe_result, 1)
         form.addRow("", probe_row)
 
+        # 标识符域名
         self.web_domain = QLineEdit(prefs["web_domain"])
         self.web_domain.setPlaceholderText(DEFAULTS["web_domain"])
-        self.web_domain.setToolTip("用于入库链接和选集下载的网页补查，请填写可访问的 HTTPS 网页域名")
-        form.addRow("网页域名", self.web_domain)
+        form.addRow("标识符用域名", self.web_domain)
 
         # 代理
         self.proxy = QLineEdit(prefs["proxy"])

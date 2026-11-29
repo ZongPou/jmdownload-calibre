@@ -16,7 +16,7 @@ import subprocess
 
 DEFAULTS = {
     "python_path": "",        # 自定义 Python 解释器路径；留空 = 自动探测
-    "web_domain": "https://18comic.vip",   # 入库链接与章节网页补查使用
+    "web_domain": "https://18comic.vip",   # 标识符 url: 用的域名（禁漫多镜像）
     "proxy": "",              # 代理地址如 http://127.0.0.1:7890；留空 = 直连
     "output_format": "CBZ",   # 下载后打包格式（当前仅 CBZ）
     "check_duplicates": True, # 入库前按 jmcomic:<id> 判重
