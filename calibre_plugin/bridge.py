@@ -27,6 +27,7 @@ import sys
 import threading
 import traceback
 import re
+from urllib.parse import urlsplit
 
 
 def _isolate_script_dir() -> None:
@@ -68,6 +69,7 @@ def parse_args(argv=None):
     parser.add_argument("--album-id", required=True, help="漫画 ID")
     parser.add_argument("--out-dir", required=True, help="图片输出目录")
     parser.add_argument("--proxy", default="", help="代理地址（可选）")
+    parser.add_argument("--web-domain", default="", help="章节网页补查使用的域名")
     parser.add_argument("--chapters", default="", help="选中的章节 ID，以逗号分隔")
     parser.add_argument("--cover-path", default="", help="预览封面的独立存储路径")
     parser.add_argument("--album-cache", default="", help="预读漫画详情的 JSON 文件")
@@ -94,7 +96,7 @@ def count_images(out_dir: str) -> int:
 def fetch_meta_and_download(
     album_id: str, out_dir: str, proxy: str, meta_only: bool = False,
     chapter_ids: list[str] | None = None, cover_path: str = "", album_cache: str = "",
-    cover_only: bool = False,
+    cover_only: bool = False, web_domain: str = "",
 ) -> None:
     import jmcomic  # 系统环境里的 jmcomic
 
@@ -214,7 +216,15 @@ def fetch_meta_and_download(
                     emit({"event": "log", "message": empty_detail + "，尝试从网页读取"})
                     try:
                         if html_client is None:
-                            html_client = option.new_jm_client(impl="html")
+                            domain = web_domain.strip()
+                            if domain:
+                                url = urlsplit(domain if "://" in domain else "//" + domain)
+                                if url.scheme not in ("", "https") or not url.hostname or url.username is not None:
+                                    raise ValueError("请在插件配置中填写 HTTPS 网页域名")
+                                emit({"event": "log", "message": "网页补查域名：" + url.netloc})
+                                html_client = option.new_jm_client(impl="html", domain_list=[url.netloc])
+                            else:
+                                html_client = option.new_jm_client(impl="html")
                         photo = html_client.get_photo_detail(chapter["id"], fetch_album=False)
                     except Exception as exc:
                         raise RuntimeError(empty_detail + "，网页读取失败：" + str(exc)) from exc
@@ -277,6 +287,7 @@ def main(argv=None) -> None:
             args.chapters.split(",") if args.chapters else None, args.cover_path,
             args.album_cache,
             args.cover_only,
+            args.web_domain,
         )
     except Exception as exc:
         emit(

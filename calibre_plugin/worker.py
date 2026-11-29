@@ -89,6 +89,8 @@ class DownloadWorker(QThread):
         proxy = prefs["proxy"]
         if self.selection.get("selected"):
             cmd += ["--chapters", ",".join(self.selection["selected"])]
+            if prefs["web_domain"]:
+                cmd += ["--web-domain", prefs["web_domain"]]
         snapshot = self.selection.get("meta", {}).get("album_snapshot")
         if snapshot:
             cache_path = os.path.join(out_dir, "album.json")

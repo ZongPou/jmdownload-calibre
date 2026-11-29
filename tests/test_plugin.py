@@ -248,9 +248,10 @@ class TestChapterSelection(unittest.TestCase):
         client.get_photo_detail.side_effect = [[], get_api_photo("300")]
         fake.downloader.download_by_photo_detail.side_effect = save
         with tempfile.TemporaryDirectory() as tmp, patch.dict(sys.modules, {"jmcomic": fake}), patch("calibre_plugin.bridge.emit") as emit:
-            fetch_meta_and_download("123", tmp, "", chapter_ids=["300", "900"])
+            fetch_meta_and_download("123", tmp, "", chapter_ids=["300", "900"],
+                                    web_domain="https://mirror.invalid/")
             self.assertEqual(4, len(collect_images(tmp)))
-        option.new_jm_client.assert_called_once_with(impl="html")
+        option.new_jm_client.assert_called_once_with(impl="html", domain_list=["mirror.invalid"])
         html_client.get_photo_detail.assert_called_once_with("900", fetch_album=False)
         self.assertEqual([html_client, client], image_clients)
         page_events = [c.args[0] for c in emit.call_args_list if c.args[0]["event"] == "pages_known"]
@@ -497,7 +498,7 @@ class TestConfigDefaults(unittest.TestCase):
 
 class TestBuildPlugin(unittest.TestCase):
     def test_read_version(self):
-        self.assertEqual("0.3.7", read_version())
+        self.assertEqual("0.3.8", read_version())
 
     def test_collect_files_excludes_cache(self):
         names = {f.name for f in collect_files()}
