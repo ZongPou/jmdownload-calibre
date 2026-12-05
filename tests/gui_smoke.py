@@ -55,10 +55,10 @@ class GuiTests(unittest.TestCase):
         self.dialog.set_downloading_ui(True)
         self.dialog.input_edit.setPlainText("123\n456")
         self.assertTrue(self.dialog.input_edit.isEnabled())
-        self.assertTrue(self.dialog.download_button.isEnabled())
-        self.dialog.on_download_clicked()
+        self.assertTrue(self.dialog.add_button.isEnabled())
+        self.dialog.on_add_clicked()
         self.dialog.input_edit.setPlainText("456\n789")
-        self.dialog.on_download_clicked()
+        self.dialog.on_add_clicked()
         self.assertEqual(["123", "456", "789"], [t["id"] for t in self.dialog._tasks])
         self.assertEqual("", self.dialog.input_edit.toPlainText())
 
@@ -70,15 +70,32 @@ class GuiTests(unittest.TestCase):
         self.dialog._render_task(t)
         return t
 
+    def prepare(self, task):
+        task["state"] = "读取章节中"
+        self.dialog._on_prepared({"event": "prepared", "album_id": task["id"], "meta": task["meta"]})
+
     def test_threshold_boundary_downloads_all_without_dialog(self):
         t = self.task(3)
         with patch.object(ChapterDialog, "exec") as execute:
-            self.dialog._choose_next()
+            self.prepare(t)
             execute.assert_not_called()
         self.assertEqual("等待中", t["state"])
         self.assertEqual(["101", "102", "103"], t["selected"])
         self.assertEqual("123", t["ingest_meta"]["selection_key"])
         self.assertEqual("测试漫画 第1-3话", t["ingest_meta"]["title"])
+
+    def test_only_checked_ready_tasks_are_requested(self):
+        first = self.task(2)
+        self.prepare(first)
+        second = self.task(2)
+        self.prepare(second)
+        second["row"].check.setChecked(False)
+        self.assertTrue(self.dialog.download_button.isEnabled())
+        self.dialog.download_button.click()
+        self.assertTrue(first["requested"])
+        self.assertFalse(second.get("requested", False))
+        first["row"].check.setChecked(False)
+        self.assertFalse(first["requested"])
 
     def test_over_threshold_uses_dialog_and_range(self):
         t = self.task(12)
@@ -86,22 +103,25 @@ class GuiTests(unittest.TestCase):
             d.range_edit.setText("1-10")
             d.apply_range()
             return QDialog.DialogCode.Accepted
+        self.prepare(t)
         with patch.object(ChapterDialog, "exec", execute):
-            self.dialog._choose_next()
+            self.dialog.edit_task(t)
         self.assertEqual(10, len(t["selected"]))
         self.assertEqual("第 1-10 集", t["label"])
         self.assertEqual("测试漫画 第1-10话", t["ingest_meta"]["title"])
 
-    def test_skip_does_not_download(self):
+    def test_cancel_edit_keeps_queued_task(self):
         t = self.task(4)
+        self.prepare(t)
         with patch.object(ChapterDialog, "exec", return_value=QDialog.DialogCode.Rejected):
-            self.dialog._choose_next()
-        self.assertEqual("已跳过", t["state"])
+            self.dialog.edit_task(t)
+        self.assertEqual("等待中", t["state"])
+        self.assertEqual([], t["selected"])
 
     def test_invalid_input_disables_submission(self):
         self.dialog.input_edit.setPlainText("123\ninvalid")
-        self.assertFalse(self.dialog.download_button.isEnabled())
-        self.dialog.on_download_clicked()
+        self.assertFalse(self.dialog.add_button.isEnabled())
+        self.dialog.on_add_clicked()
         self.assertEqual([], self.dialog._tasks)
 
     def test_chapter_settings_saved_in_memory(self):
@@ -115,10 +135,11 @@ class GuiTests(unittest.TestCase):
 
     def test_zero_threshold_always_selects(self):
         config.prefs["auto_download_chapters"] = 0
-        self.task(1)
+        t = self.task(1)
         with patch.object(ChapterDialog, "exec", return_value=QDialog.DialogCode.Rejected) as execute:
-            self.dialog._choose_next()
-            execute.assert_called_once()
+            self.prepare(t)
+            execute.assert_not_called()
+        self.assertEqual([], t["selected"])
 
     def test_cover_event_uses_actual_qpixmap(self):
         from qt.core import QPixmap, QBuffer, QByteArray, QIODevice
@@ -151,14 +172,14 @@ class GuiTests(unittest.TestCase):
         task = self.task(12)
         task["state"] = "读取章节中"
         self.dialog._on_prepared({"event": "prepared", "album_id": "123", "meta": metadata(12)})
-        self.assertEqual("待选择章节", task["state"])
+        self.assertEqual("等待中", task["state"])
         self.assertNotIn("cover", task)
         def execute(d):
             d.range_edit.setText("1-10")
             d.apply_range()
             return QDialog.DialogCode.Accepted
         with patch.object(ChapterDialog, "exec", execute):
-            self.dialog._choose_next()
+            self.dialog.edit_task(task)
         task["state"] = "下载中"
         selected = list(task["selected"])
         self.dialog._on_cover_event(self.cover_event(), task)
@@ -280,7 +301,7 @@ class GuiTests(unittest.TestCase):
     def test_main_dialog_has_only_requested_global_buttons(self):
         from qt.core import QPushButton
         labels = [b.text() for b in self.dialog.findChildren(QPushButton)]
-        self.assertEqual(["复制日志", "添加并下载", "关闭"], labels)
+        self.assertEqual(["添加", "复制日志", "下载勾选内容", "关闭"], labels)
 
     def test_progress_stays_busy_until_selected_total_is_known(self):
         self.dialog.on_worker_event({"event": "meta", "total_images": 0})
@@ -398,13 +419,13 @@ class PipelineTests(unittest.TestCase):
                 try:
                     for album_id in ("123", "456"):
                         dialog.input_edit.setPlainText(album_id)
-                        dialog.on_download_clicked()
+                        dialog.on_add_clicked()
                         task = dialog._tasks[-1]
                         task["state"] = "读取章节中"
                         meta = metadata(2)
                         meta["album_id"] = album_id
                         dialog._on_prepared({"event": "prepared", "album_id": album_id, "meta": meta})
-                        dialog._choose_next()
+                        dialog.on_download_clicked()
                         if album_id == "123":
                             self.assertTrue(started.wait(2))
                             self.assertTrue(dialog._downloading)
@@ -561,13 +582,13 @@ class CoverPipelineTests(unittest.TestCase):
                 try:
                     for album_id in ("123", "456"):
                         d.input_edit.setPlainText(album_id)
-                        d.on_download_clicked()
+                        d.on_add_clicked()
                         task = d._tasks[-1]
                         task["state"] = "读取章节中"
                         meta = metadata(2)
                         meta["album_id"] = album_id
                         d._on_prepared({"event": "prepared", "album_id": album_id, "meta": meta})
-                        d._choose_next()
+                        d.on_download_clicked()
                     self.assertTrue(both_started.wait(2))
                     deadline = time.monotonic() + 2
                     while time.monotonic() < deadline and (len(downloads) < 2 or d._downloading):
@@ -628,7 +649,7 @@ class BackgroundWindowTests(unittest.TestCase):
         d.input_edit.setPlainText("123")
         d._python_cmd = ["python"]
         with patch.object(d, "_start_prepare"):
-            d.on_download_clicked()
+            d.on_add_clicked()
         d.showMinimized()
         APP.processEvents()
         self.assertTrue(d.isMinimized())

@@ -19,6 +19,7 @@ from qt.core import (
     QLabel,
     QPlainTextEdit,
     QProgressBar,
+    QCheckBox,
     QPushButton,
     QTimer,
     QVBoxLayout,
@@ -44,6 +45,11 @@ class TaskRow(QWidget):
         self.setAutoFillBackground(True)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(6, 5, 6, 5)
+        self.check = QCheckBox()
+        self.check.setAccessibleName("勾选下载 " + task["id"])
+        self.check.setChecked(True)
+        self.check.toggled.connect(lambda checked: dialog.set_task_checked(task, checked))
+        layout.addWidget(self.check)
         self.cover = QLabel()
         self.cover.setFixedSize(48, 68)
         self.cover.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -77,7 +83,10 @@ class TaskRow(QWidget):
         self.detail.setText("ID %s · %s" % (task["id"], task.get("label", "正在获取章节与封面")))
         self.status.setText(task["state"])
         self.status.setToolTip(task.get("error", ""))
+        parsing = task["state"] in ("待读取章节", "读取章节中")
+        self.edit_button.setText("解析中" if parsing else "编辑")
         self.edit_button.setEnabled(task["state"] == "等待中")
+        self.check.setEnabled(parsing or task["state"] == "等待中")
         pixmap = task.get("cover")
         if pixmap is not None and not pixmap.isNull():
             self.cover.setPixmap(pixmap.scaled(48, 68, Qt.AspectRatioMode.KeepAspectRatio,
@@ -123,10 +132,10 @@ class ChapterDialog(QDialog):
         self.count = QLabel()
         layout.addWidget(self.count)
         buttons = QHBoxLayout()
-        self.skip_button = QPushButton("跳过此漫画")
+        self.skip_button = QPushButton("取消")
         self.skip_button.clicked.connect(self.reject)
         buttons.addWidget(self.skip_button)
-        self.confirm = QPushButton("确认并下载")
+        self.confirm = QPushButton("保存章节")
         self.confirm.clicked.connect(self.accept)
         buttons.addWidget(self.confirm)
         layout.addLayout(buttons)
@@ -218,6 +227,10 @@ class DownloadDialog(QDialog):
         )
         self.input_edit.textChanged.connect(self.update_preview)
         layout.addWidget(self.input_edit)
+        self.add_button = QPushButton("添加")
+        self.add_button.setEnabled(False)
+        self.add_button.clicked.connect(self.on_add_clicked)
+        layout.addWidget(self.add_button, alignment=Qt.AlignmentFlag.AlignLeft)
 
         self.preview_label = QLabel("")
         self.preview_label.setWordWrap(True)
@@ -242,7 +255,7 @@ class DownloadDialog(QDialog):
         self.copy_log_button.clicked.connect(self.copy_log)
         buttons.addWidget(self.copy_log_button)
         buttons.addStretch(1)
-        self.download_button = QPushButton("添加并下载")
+        self.download_button = QPushButton("下载勾选内容")
         self.download_button.setEnabled(False)
         self.download_button.clicked.connect(self.on_download_clicked)
         buttons.addWidget(self.download_button)
@@ -318,11 +331,11 @@ class DownloadDialog(QDialog):
             more = "（还有 %d 行）" % (len(errors) - 5) if len(errors) > 5 else ""
             parts.append("无法识别：%s%s" % (shown, more))
         self.preview_label.setText("\n".join(parts))
-        self.download_button.setEnabled(bool(ids) and bool(self._python_cmd) and not errors)
+        self.add_button.setEnabled(bool(ids) and bool(self._python_cmd) and not errors)
 
     # ---- 下载 ----
 
-    def on_download_clicked(self):
+    def on_add_clicked(self):
         ids, _errors = parse_album_ids(self.input_edit.toPlainText())
         if not ids or _errors:
             return
@@ -352,6 +365,7 @@ class DownloadDialog(QDialog):
             task["row"] = TaskRow(self, task)
             self.queue_list.setItemWidget(task["item"], task["row"])
         task["row"].update_task(task)
+        self.update_download_button()
 
     def remove_task(self, task):
         if task.get("removed"):
@@ -376,9 +390,9 @@ class DownloadDialog(QDialog):
         if widget is not None:
             widget.deleteLater()
         self._log("移除队列任务：" + task["id"])
+        self.update_download_button()
         self._start_next()
         self._start_prepare()
-        QTimer.singleShot(0, self._choose_next)
 
     def _apply_selection(self, task, selected):
         chapters = task["meta"]["chapters"]
@@ -398,7 +412,6 @@ class DownloadDialog(QDialog):
             dialog = ChapterDialog(self, task["meta"], task["selected"])
             dialog.setWindowTitle("修改下载章节")
             dialog.confirm.setText("保存修改")
-            dialog.skip_button.setText("取消")
             if dialog.exec() == QDialog.DialogCode.Accepted:
                 self._apply_selection(task, dialog.selected_ids())
                 self._log("修改队列章节：%s · %s" % (task["id"], task["label"]))
@@ -408,7 +421,6 @@ class DownloadDialog(QDialog):
             self._selection_open = False
             self._render_task(task)
             self._start_next()
-            QTimer.singleShot(0, self._choose_next)
 
     def _start_prepare(self):
         if self._closing or self._prepare_busy:
@@ -447,14 +459,18 @@ class DownloadDialog(QDialog):
             task.update(state="失败", error=ev["message"], label="读取失败，可重新添加")
             self._log("读取章节失败 %s: %s" % (task["id"], ev["message"]))
         else:
-            task.update(meta=ev["meta"], state="待选择章节", cover_state="pending")
+            task.update(meta=ev["meta"], state="等待中", cover_state="pending")
+            chapters = task["meta"]["chapters"]
+            if len(chapters) <= int(prefs["auto_download_chapters"]):
+                self._apply_selection(task, [c["id"] for c in chapters])
+            else:
+                task.update(selected=[], label="请编辑并选择章节")
             if ev.get("cover"):
                 pixmap = QPixmap()
                 pixmap.loadFromData(base64.b64decode(ev["cover"]))
                 if not pixmap.isNull():
                     task.update(cover=pixmap, cover_state="ready")
         self._render_task(task)
-        QTimer.singleShot(0, self._choose_next)
         self._start_next()
         self._start_cover_jobs()
 
@@ -503,36 +519,33 @@ class DownloadDialog(QDialog):
         task.update(cover=pixmap, cover_state="ready")
         self._render_task(task)
 
-    def _choose_next(self):
-        if self._closing or self._selection_open:
-            return
-        task = next((t for t in self._tasks if t["state"] == "待选择章节"), None)
-        if not task:
-            return
-        self._selection_open = True
-        chapters = task["meta"]["chapters"]
-        if len(chapters) <= int(prefs["auto_download_chapters"]):
-            selected = [c["id"] for c in chapters]
-        else:
-            dialog = ChapterDialog(self, task["meta"])
-            selected = dialog.selected_ids() if dialog.exec() == QDialog.DialogCode.Accepted else []
-        if selected:
-            self._apply_selection(task, selected)
-            self._log("加入队列：%s · %s" % (task["id"], task["label"]))
-        else:
-            task.update(state="已跳过", label="未选择章节")
-        self._render_task(task)
-        self._selection_open = False
+    def _checked_tasks(self):
+        return [task for task in self._tasks if task["state"] == "等待中"
+                and task.get("selected") and task["row"].check.isChecked()]
+
+    def set_task_checked(self, task, checked):
+        if not checked:
+            task["requested"] = False
+        self.update_download_button()
+
+    def update_download_button(self):
+        self.download_button.setEnabled(any(not task.get("requested") for task in self._checked_tasks()))
+
+    def on_download_clicked(self):
+        for task in self._checked_tasks():
+            task["requested"] = True
+        self.update_download_button()
         self._start_next()
-        QTimer.singleShot(0, self._choose_next)
 
     def _start_next(self):
         if self._closing or self._downloading:
             return
-        task = next((t for t in self._tasks if t["state"] not in ("完成", "失败", "已取消", "已跳过")), None)
+        task = next((t for t in self._tasks if t.get("requested")
+                     and t["state"] in ("等待中", "修改章节中")), None)
         if not task or task["state"] != "等待中":
             return
         from calibre_plugins.jmcomic2calibre.worker import DownloadWorker
+        task["requested"] = False
         ids = [task["id"]]
         self._active_task = task
         task["state"] = "下载中"
