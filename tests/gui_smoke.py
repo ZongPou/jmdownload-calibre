@@ -303,13 +303,22 @@ class GuiTests(unittest.TestCase):
         labels = [b.text() for b in self.dialog.findChildren(QPushButton)]
         self.assertEqual(["添加", "复制日志", "下载勾选内容", "关闭"], labels)
 
-    def test_progress_stays_busy_until_selected_total_is_known(self):
+    def test_progress_shows_chapter_pages_before_selected_total_is_known(self):
         self.dialog.on_worker_event({"event": "meta", "total_images": 0})
-        self.dialog.on_worker_event({"event": "pages_known", "known_pages": 20,
-                                    "chapters_ready": 1, "chapters_total": 2, "total": 0})
         self.assertEqual(0, self.dialog.progress_bar.maximum())
+        self.dialog.on_worker_event({"event": "pages_known", "known_pages": 20,
+                                    "chapters_ready": 1, "chapters_total": 2, "total": 0,
+                                    "chapter_number": 3, "chapter_total": 20})
+        self.dialog.on_worker_event({"event": "progress", "images": 8, "total": 0,
+                                    "chapter_images": 8, "chapter_total": 20,
+                                    "chapter_index": 1, "chapters_total": 2})
+        self.assertEqual(20, self.dialog.progress_bar.maximum())
+        self.assertEqual(8, self.dialog.progress_bar.value())
+        self.assertEqual("第 3 集 · 8/20 页", self.dialog.progress_bar.text())
         self.dialog.on_worker_event({"event": "pages_known", "known_pages": 50,
-                                    "chapters_ready": 2, "chapters_total": 2, "total": 50})
+                                    "chapters_ready": 2, "chapters_total": 2,
+                                    "images": 20, "total": 50})
+        self.assertEqual(40, self.dialog.progress_bar.value())
         self.dialog.on_worker_event({"event": "progress", "images": 25, "total": 50, "percent": 50})
         self.assertEqual(100, self.dialog.progress_bar.maximum())
         self.assertEqual(50, self.dialog.progress_bar.value())

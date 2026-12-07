@@ -174,19 +174,21 @@ def fetch_meta_and_download(
 
     # 进度轮询线程：统计已落地的图片文件数（不依赖 jmcomic 内部回调 API）
     stop = threading.Event()
+    chapter_progress = {}
+    progress_lock = threading.Lock()
 
     def progress_loop():
         while not stop.wait(PROGRESS_INTERVAL):
-            n = count_images(out_dir)
-            percent = round(100.0 * n / total_images, 1) if total_images else None
-            emit(
-                {
-                    "event": "progress",
-                    "images": n,
-                    "total": total_images,
+            with progress_lock:
+                n = count_images(out_dir)
+                percent = round(100.0 * n / total_images, 1) if total_images else None
+                emit({
+                    "event": "progress", "images": n, "total": total_images,
                     "percent": percent,
-                }
-            )
+                    **chapter_progress,
+                    "chapter_images": count_images(chapter_progress["chapter_dir"])
+                    if chapter_progress else 0,
+                })
 
     watcher = threading.Thread(target=progress_loop, daemon=True)
     watcher.start()
@@ -209,11 +211,17 @@ def fetch_meta_and_download(
                 photo.from_album = album
                 known_pages += len(photo)
                 chapters_ready += 1
-                if chapters_ready == selected_count:
-                    total_images = known_pages
-                emit({"event": "pages_known", "known_pages": known_pages,
-                      "chapters_ready": chapters_ready, "chapters_total": selected_count,
-                      "total": total_images})
+                with progress_lock:
+                    if chapters_ready == selected_count:
+                        total_images = known_pages
+                    chapter_progress.update(chapter_dir=chapter_dir, chapter_number=chapter["number"],
+                                            chapter_total=len(photo), chapter_index=chapters_ready,
+                                            chapters_total=selected_count)
+                    emit({"event": "pages_known", "known_pages": known_pages,
+                          "chapters_ready": chapters_ready, "chapters_total": selected_count,
+                          "total": total_images, "images": count_images(out_dir),
+                          "chapter_number": chapter["number"],
+                          "chapter_total": len(photo)})
                 downloader.begin_manifest(photo)
                 try:
                     emit({"event": "log", "message": "开始下载第 %d 集，共 %d 页" % (
@@ -229,6 +237,11 @@ def fetch_meta_and_download(
                             for p in re.split(r"(\d+)", os.path.basename(path).lower())])
                 if not images:
                     raise RuntimeError("章节 %s 没有下载到图片" % chapter["number"])
+                with progress_lock:
+                    emit({"event": "chapter_complete", "chapter_number": chapter["number"],
+                          "chapter_index": chapters_ready, "chapters_total": selected_count,
+                          "chapter_images": len(images)})
+                    chapter_progress.clear()
                 # 文件名前缀也是 worker 分卷时使用的章节序号。
                 for page, path in enumerate(images, 1):
                     os.replace(path, os.path.join(out_dir, "%05d_%05d%s" % (

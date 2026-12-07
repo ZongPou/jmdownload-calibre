@@ -593,6 +593,7 @@ class DownloadDialog(QDialog):
             self._album_start_text = "正在下载 %s…" % ev.get("album_id")
             self._total_images = 0
             self.status_label.setText(self._album_start_text)
+            self.progress_bar.setFormat("%p%")
             self.progress_bar.setRange(0, 0)  # 元数据未到，先 busy
         elif kind == "meta":
             title = ev.get("title", "")
@@ -617,11 +618,24 @@ class DownloadDialog(QDialog):
                 self.progress_bar.setValue(0)
             else:
                 self.progress_bar.setRange(0, 0)
+        elif kind == "chapter_complete":
+            if not self._total_images and self.progress_bar.maximum() > 0:
+                self.progress_bar.setValue(min(self.progress_bar.maximum(), ev["chapter_images"]))
+                self.status_label.setText("已完成 %s/%s 集" % (
+                    ev["chapter_index"], ev["chapters_total"]))
         elif kind == "pages_known":
             total = int(ev.get("total") or 0)
             self._total_images = total
             if total:
                 self.progress_bar.setRange(0, 100)
+                self.progress_bar.setFormat("%p%")
+                self.progress_bar.setValue(min(100, 100 * int(ev.get("images") or 0) // total))
+            elif ev.get("chapter_total"):
+                self.progress_bar.setRange(0, ev["chapter_total"])
+                self.progress_bar.setValue(0)
+                self.progress_bar.setFormat("第 %s 集 · %%v/%%m 页" % ev["chapter_number"])
+                self.status_label.setText("正在下载所选第 %s/%s 集" % (
+                    ev["chapters_ready"], ev["chapters_total"]))
             self._log("章节页数已读取 %s/%s 集，已知 %s 页%s" % (
                 ev["chapters_ready"], ev["chapters_total"], ev["known_pages"],
                 "（总页数已确定）" if total else "（继续下载，待后续章节确定总页数）"))
@@ -635,8 +649,12 @@ class DownloadDialog(QDialog):
                     % (self._album_start_text, n, total, percent)
                 )
                 if percent is not None:
-                    self.progress_bar.setValue(int(percent))
-            else:
+                    self.progress_bar.setValue(min(100, int(percent)))
+            elif ev.get("chapter_total"):
+                self.progress_bar.setValue(min(ev["chapter_images"], ev["chapter_total"]))
+                self.status_label.setText("所选第 %s/%s 集 · 已下载 %s 张图片" % (
+                    ev["chapter_index"], ev["chapters_total"], n))
+            elif self.progress_bar.maximum() == 0:
                 self.status_label.setText(
                     "%s 已下载 %d 张图片" % (self._album_start_text, n)
                 )
@@ -653,8 +671,9 @@ class DownloadDialog(QDialog):
                 "下载完成：%s 张图片（目录: %s）"
                 % (ev.get("images", "?"), ev.get("dir", "?"))
             )
-            if self._total_images > 0:
-                self.progress_bar.setValue(100)
+            self.progress_bar.setFormat("%p%")
+            self.progress_bar.setRange(0, 100)
+            self.progress_bar.setValue(100)
         elif kind == "album_ok":
             pass  # 汇总在 all_done
         elif kind == "ingesting":
