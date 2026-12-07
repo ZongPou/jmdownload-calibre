@@ -19,7 +19,7 @@ Calibre GUI 插件：输入漫画 ID 或网页链接，选择章节，下载并�
 
 ### 安装插件
 
-- 使用本地 v0.3.12 构建包 `dist/jmdownload-calibre-v0.3.12.zip`。已发布的历史版本可从 [Releases 页面](https://github.com/ZongPou/jmdownload-calibre/releases) 获取。安装时直接选择 ZIP 文件。
+- 从 [v0.3.12 Release](https://github.com/ZongPou/jmdownload-calibre/releases/tag/v0.3.12) 下载 `jmdownload-calibre-v0.3.12.zip`。安装时直接选择 ZIP 文件。
 - 打开 Calibre：**首选项 → 插件 → 从文件加载插件**，选择下载的 zip。
 - 确认安装并重启 Calibre。
 - 在系统 Python 中安装下载引擎：
