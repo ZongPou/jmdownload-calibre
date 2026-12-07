@@ -270,6 +270,30 @@ class GuiTests(unittest.TestCase):
         self.assertEqual("测试漫画 第3-5话", task["ingest_meta"]["title"])
         self.assertNotEqual(old_key, task["ingest_meta"]["selection_key"])
 
+    def test_completed_task_can_be_edited_and_submitted_again(self):
+        task = self.task(8)
+        self.dialog._apply_selection(task, ["101"])
+        self.dialog._active_task = task
+        self.dialog.report_all_done({"ok": ["123"]})
+        self.assertTrue(task["row"].edit_button.isEnabled())
+        with patch.object(ChapterDialog, "exec", return_value=QDialog.DialogCode.Rejected):
+            task["row"].edit_button.click()
+        self.assertEqual("完成", task["state"])
+
+        def execute(dialog):
+            dialog.range_edit.setText("2-3")
+            dialog.apply_range()
+            return QDialog.DialogCode.Accepted
+
+        with patch.object(ChapterDialog, "exec", execute):
+            task["row"].edit_button.click()
+        self.assertEqual("等待中", task["state"])
+        self.assertEqual(["102", "103"], task["selected"])
+        self.assertTrue(self.dialog.download_button.isEnabled())
+        self.dialog.download_button.click()
+        self.assertTrue(task["requested"])
+        self.dialog._start_next.assert_called()
+
     def test_dismiss_edit_keeps_old_chapters_and_active_cannot_edit(self):
         task = self.task(8)
         self.dialog._apply_selection(task, ["101"])

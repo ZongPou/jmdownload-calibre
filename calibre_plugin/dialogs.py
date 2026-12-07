@@ -66,7 +66,7 @@ class TaskRow(QWidget):
         layout.addLayout(text, 1)
         self.edit_button = QPushButton("修改")
         self.edit_button.setAutoDefault(False)
-        self.edit_button.setToolTip("修改等待中任务的下载章节")
+        self.edit_button.setToolTip("编辑此漫画的下载章节")
         self.edit_button.clicked.connect(lambda: dialog.edit_task(task))
         layout.addWidget(self.edit_button)
         self.remove_button = QPushButton("×")
@@ -85,7 +85,7 @@ class TaskRow(QWidget):
         self.status.setToolTip(task.get("error", ""))
         parsing = task["state"] in ("待读取章节", "读取章节中")
         self.edit_button.setText("解析中" if parsing else "编辑")
-        self.edit_button.setEnabled(task["state"] == "等待中")
+        self.edit_button.setEnabled(task["state"] in ("等待中", "完成", "已跳过"))
         self.check.setEnabled(parsing or task["state"] == "等待中")
         pixmap = task.get("cover")
         if pixmap is not None and not pixmap.isNull():
@@ -403,7 +403,8 @@ class DownloadDialog(QDialog):
         task.update(state="等待中", selected=selected, label=label, ingest_meta=ingest_meta)
 
     def edit_task(self, task):
-        if self._selection_open or task.get("removed") or task["state"] != "等待中":
+        previous_state = task["state"]
+        if self._selection_open or task.get("removed") or previous_state not in ("等待中", "完成", "已跳过"):
             return
         self._selection_open = True
         task["state"] = "修改章节中"
@@ -414,9 +415,11 @@ class DownloadDialog(QDialog):
             dialog.confirm.setText("保存修改")
             if dialog.exec() == QDialog.DialogCode.Accepted:
                 self._apply_selection(task, dialog.selected_ids())
+                if previous_state != "等待中":
+                    task["row"].check.setChecked(True)
                 self._log("修改队列章节：%s · %s" % (task["id"], task["label"]))
             else:
-                task["state"] = "等待中"
+                task["state"] = previous_state
         finally:
             self._selection_open = False
             self._render_task(task)

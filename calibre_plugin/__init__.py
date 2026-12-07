@@ -7,7 +7,7 @@
 
 from calibre.customize import InterfaceActionBase
 
-__version__ = "0.3.11"
+__version__ = "0.3.12"
 
 
 
@@ -19,7 +19,7 @@ class Jmcomic2CalibrePlugin(InterfaceActionBase):
     )
     supported_platforms = ["windows", "osx", "linux"]
     author = "ZongPou"
-    version = (0, 3, 11)
+    version = (0, 3, 12)
     minimum_calibre_version = (7, 0, 0)
     actual_plugin = "calibre_plugins.jmcomic2calibre.ui:InterfacePlugin"
 
